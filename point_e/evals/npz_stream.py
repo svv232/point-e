@@ -84,7 +84,8 @@ class NpzStreamer:
         return list(self.infos.keys())
 
     def stream(self, batch_size: int, keys: Sequence[str]) -> Iterator[Dict[str, np.ndarray]]:
-        cur_batch = None
+        cur_batches = []
+        cur_batch_size = 0
         num_remaining = self.trunc_length
         for path in self.paths:
             if num_remaining is not None and num_remaining <= 0:
@@ -92,9 +93,7 @@ class NpzStreamer:
             with open_npz_arrays(path, keys) as readers:
                 combined_reader = CombinedReader(keys, readers)
                 while num_remaining is None or num_remaining > 0:
-                    read_bs = batch_size
-                    if cur_batch is not None:
-                        read_bs -= _dict_batch_size(cur_batch)
+                    read_bs = batch_size - cur_batch_size
                     if num_remaining is not None:
                         read_bs = min(read_bs, num_remaining)
 
@@ -103,19 +102,14 @@ class NpzStreamer:
                         break
                     if num_remaining is not None:
                         num_remaining -= _dict_batch_size(batch)
-                    if cur_batch is None:
-                        cur_batch = batch
-                    else:
-                        cur_batch = {
-                            # pylint: disable=unsubscriptable-object
-                            k: np.concatenate([cur_batch[k], v], axis=0)
-                            for k, v in batch.items()
-                        }
-                    if _dict_batch_size(cur_batch) == batch_size:
-                        yield cur_batch
-                        cur_batch = None
-        if cur_batch is not None:
-            yield cur_batch
+                    cur_batches.append(batch)
+                    cur_batch_size += _dict_batch_size(batch)
+                    if cur_batch_size == batch_size:
+                        yield _combine_batches(cur_batches)
+                        cur_batches = []
+                        cur_batch_size = 0
+        if cur_batches:
+            yield _combine_batches(cur_batches)
 
 
 def _npz_paths_and_length(glob_path: str) -> Tuple[List[str], Optional[int]]:
@@ -268,3 +262,12 @@ def open_array(path: str, arr_name: str):
 
 def _dict_batch_size(objs: Dict[str, np.ndarray]) -> int:
     return len(next(iter(objs.values())))
+
+
+def _combine_batches(batches: List[Dict[str, np.ndarray]]) -> Dict[str, np.ndarray]:
+    if len(batches) == 1:
+        return batches[0]
+    return {
+        key: np.concatenate([batch[key] for batch in batches], axis=0)
+        for key in batches[0]
+    }
